@@ -51,7 +51,7 @@ No lost updates. The row lock serialises the writers correctly.
 
 ### Tuning levers
 
-- **`EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`**: about 15 % faster and 16 % more throughput. Useful, not decisive. At warehouse volumes (30 operators ≈ 170,000 executions a day) an aggressive `EXECUTIONS_DATA_MAX_AGE` matters more.
+- **`EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`**: about 15 % faster and 16 % more throughput. Useful, not decisive. At warehouse volumes (30 operators ≈ 170,000 executions a day) how long executions are kept matters more. The finished terminal runs two executions per scan, so double that figure. n8n prunes by default, to 14 days or 10,000 executions, and at this volume the count limit is reached within the hour.
 - **Node's 5 s keep-alive timeout** is almost exactly a picker's gap between scans, so most real scans pay for a new TCP connection. Browsers hide this. A custom scanner client would need to handle it.
 
 ---

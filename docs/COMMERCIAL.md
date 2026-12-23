@@ -39,7 +39,7 @@ Mapped onto the ways this could be sold:
 | The consultant delivers their own schema and workflows onto that instance | ✅ Likely fine: that's the consultant's work, not n8n's software. The one boundary worth confirming in writing. |
 | The consultant runs the WMS on their own instance, and the warehouse only uses the terminal | ⚠️ Possibly allowed since the October 2026 revision: operators only use the terminal and never build or configure workflows. Before that revision this needed an Enterprise licence. Confirm with n8n before relying on it. |
 | The customer's own people build or change workflows on an instance the consultant runs | ⚠️ Needs a commercial (Enterprise) licence |
-| White-labelled so the customer never sees n8n | ⚠️ Needs a commercial licence ([n8n Embed](https://docs.n8n.io/embed/)) |
+| White-labelled so the customer never sees n8n | ⚠️ Needs a commercial licence ([n8n licence FAQ](https://docs.n8n.io/n8n-community-license/community-license/license-faq)) |
 | An appliance or image containing n8n, sold as a product | ❌ Commercial distribution: not permitted |
 
 **A product is ruled out; a service is possible.** As soon as "the WMS" is something you ship rather than something you configure and run as a service, you are distributing n8n commercially.
@@ -51,9 +51,9 @@ Community Edition is technically enough for an SME. Workflows and executions are
 | Option | Self-hosted | Cost | Maturity |
 |---|---|---|---|
 | **ERPNext** (Stock) | Yes | Free | Mature, multi-warehouse, bin-level, batch/serial, barcode, real community |
-| **Odoo** Inventory | Yes (Community) | Paid for the full suite | Mature, barcode, strong reporting |
+| **Odoo** Inventory | Yes (Community) | Paid for the full suite | Mature, strong reporting; the barcode scanning app is not in the Community edition |
 | **OpenBoxes** | Yes | Free | Established in health and NGO logistics |
-| **openWMS.org** | Yes | Free | API-first, for building a custom logistics layer |
+| **openWMS.org** | Yes | Free | API-first, for building a custom logistics layer; some components are private |
 | **This project** | Yes | n/a | Two flows, one developer, no community |
 
 ERPNext alone delivers every headline benefit I had listed for this idea: affordable, self-hosted, customisable, no lock-in and barcode-driven, with years of hardening behind it.
@@ -81,6 +81,6 @@ The sensible route into software from here is the usual one: do the work as serv
 ### Sources
 
 - [n8n Sustainable Use License (LICENSE.md)](https://github.com/n8n-io/n8n/blob/master/LICENSE.md)
-- [n8n Help Center: which license do I need for my use case?](https://support.n8n.io/article/can-i-use-your-license-for-my-use-case) (last updated 6 October 2026; quotes checked 16 October 2026)
-- [n8n Embed documentation](https://docs.n8n.io/embed/)
+- [n8n Help Center: which license do I need for my use case?](https://support.n8n.io/article/can-i-use-your-license-for-my-use-case) (last updated 6 October 2026; quotes checked again 23 December 2026)
+- [n8n Community license FAQ](https://docs.n8n.io/n8n-community-license/community-license/license-faq) (checked 23 December 2026)
 - [ERPNext warehouse management review (ERP Research)](https://www.erpresearch.com/erp/erpnext/warehouse-management)

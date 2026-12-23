@@ -58,6 +58,8 @@ The only way out is to make each mutation a single database call. Every mutating
 
 **It works and it is cheap:** about 3 ms on top of the read-only path. Under maximum contention, 400 receipts of the *same* article from a zero baseline, sent by 20 clients at once, produce `on_hand = 400, ledger_rows = 400, ledger_sum = 400`, with no lost updates. The acceptance test re-checks that invariant after every run.
 
+**What this does not cover:** the same operator submitting the same quantity twice in quick succession. The session check and the mutation are separate nodes, so both submissions can be booked. The ledger still reconciles, because it records both ([#3](https://github.com/remkostas/n8n-wms/issues/3)).
+
 This is the most important structural finding, because it decides where the code has to live. That is the subject of the next section.
 
 ---
