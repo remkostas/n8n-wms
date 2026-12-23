@@ -7,7 +7,7 @@
 I built a working warehouse management system to test a product idea: a self-hosted WMS for small warehouses, with n8n as the workflow engine and UI server, PostgreSQL as the only system of record, and handheld scanners on the floor. Then I measured it and decided not to sell it.
 
 - **Technically it works.** Receiving, picking with short picks, stock lookup, badge sign-in, and sessions that survive a page reload or a switch to another device mid-task. It stays correct under contention: 10 operators receiving the same article at once, 400 receipts in all, leave the ledger and stock in exact agreement.
-- **Commercially it doesn't.** n8n's licence rules out shipping it as a product, ERPNext already gives small warehouses a free and mature alternative, and "customisable without developers" fell apart as soon as the logic had to move into SQL.
+- **Commercially it doesn't.** ERPNext already gives small warehouses a free and mature alternative, "customisable without developers" fell apart as soon as the logic had to move into SQL, and one person can't support a system that stops a warehouse when it's down. n8n's licence allows more than I first thought, but that doesn't change the answer.
 
 ![Receiving and picking on the terminal](docs/img/demo.gif)
 
@@ -97,7 +97,7 @@ The acceptance test drives the terminal over HTTP the way a browser does and che
 - **Put a real browser in the test loop from day one.** The CSP bug cost hours, and checking one request in DevTools would have found it in minutes.
 - **Benchmark the real thing earlier.** Probe workflows were the right way to decide quickly whether the idea was viable, but they made the finished system look faster than it is.
 - **Keep the source in git before tearing anything down.** When I deleted the evaluation stack, its source went with it. This repo was rebuilt from the workflows still running in production and a schema dump. Diffing the rebuilt schema against the dump shows the recovery is exact.
-- **Settle the licence question first.** It ended the product idea regardless of how good the technical result was, and it would have taken an afternoon to read.
+- **Settle the licence question first, and recheck it.** I read n8n's licence too strictly at first and counted it as the main reason to stop. Its published guidance now allows more than I assumed. The answer stayed no, but for other reasons.
 
 ## Not built
 

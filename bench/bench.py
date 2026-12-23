@@ -18,7 +18,7 @@ Three measurements, all against the real terminal workflows (not probes):
               and received_qty must all equal the number of scans exactly.
 
 Two lessons from the first version of this harness are built in, because both
-produced confident, wrong numbers (docs/BENCHMARK.md section 5):
+produced confident, wrong numbers (docs/BENCHMARK.md section 3):
   * operators start at random offsets with exponential gaps; fixed think times
     lock them into lockstep bursts and measure the harness, not the server;
   * a request that dies on a connection the server already closed (n8n's

@@ -10,7 +10,7 @@ I answered it by building one and measuring it, not by reading documentation. Ev
 
 **Technically, yes, by a wider margin than I expected.** A barcode terminal served entirely from n8n webhooks over PostgreSQL is fast enough (about 130 ms per scan, end to end), correct under concurrent contention, and recoverable across page refreshes and devices.
 
-**Commercially, no, for two separate reasons.** n8n's licence forbids distributing it as part of a product. And the pitch I started from, "customisable without traditional software development", is contradicted by the code: more than half the code ended up in SQL (54–61 %, §4).
+**Commercially, no, for two separate reasons.** ERPNext already gives small warehouses more, for free. And the pitch I started from, "customisable without traditional software development", is contradicted by the code: more than half the code ended up in SQL (54–61 %, §4). I originally listed n8n's licence as a reason too. That reading was too strict (§5).
 
 **Stop as a product. Keep it as a reference implementation and a consulting asset.**
 
@@ -57,6 +57,8 @@ The ceiling comes from n8n running every execution in one process. Raising it me
 The only way out is to make each mutation a single database call. Every mutating operation here is a `plpgsql` function, with `SELECT … FOR UPDATE` where operators could collide.
 
 **It works and it is cheap:** about 3 ms on top of the read-only path. Under maximum contention, 400 receipts of the *same* article from a zero baseline, sent by 20 clients at once, produce `on_hand = 400, ledger_rows = 400, ledger_sum = 400`, with no lost updates. The acceptance test re-checks that invariant after every run.
+
+**What this does not cover:** the same operator submitting the same quantity twice in quick succession. The session check and the mutation are separate nodes, so both submissions can be booked. The ledger still reconciles, because it records both ([#3](https://github.com/remkostas/n8n-wms/issues/3)).
 
 This is the most important structural finding, because it decides where the code has to live. That is the subject of the next section.
 
@@ -110,7 +112,7 @@ The pitch was "a workflow-first, self-hosted WMS built on n8n that can be custom
 
 ## 5. Commercial position
 
-In short: the licence rules out shipping it as a product, a services model on the customer's own n8n instance is permitted, and ERPNext already covers the general-purpose WMS space for free. Since n8n revised its licence guidance in October 2026, running it as a service on your own instance may be allowed too, as long as the customer never builds or configures workflows. Detail in [COMMERCIAL.md](COMMERCIAL.md).
+In short: the licence allows more than I first thought, but it still isn't worth selling. n8n's current guidance permits a service on the customer's own n8n instance or on yours, as long as the customer never builds or configures workflows. Shipping n8n to customers inside a paid product is "gray territory" that needs n8n's confirmation. ERPNext already covers the general-purpose WMS space for free. Detail in [COMMERCIAL.md](COMMERCIAL.md).
 
 ---
 
@@ -118,9 +120,9 @@ In short: the licence rules out shipping it as a product, a services model on th
 
 **Don't build a software product.** Any one of these reasons is enough:
 
-1. **The licence rules out the product shape.** n8n can't be distributed commercially. What remains is services, which is a different business.
-2. **The differentiator doesn't survive the build.** Customisation here means SQL and hand-written HTML.
-3. **The competitive gap is too big to close alone.** ERPNext offers more, for free, today, with a community behind it.
+1. **The competitive gap is too big to close alone.** ERPNext offers more, for free, today, with a community behind it.
+2. **The differentiator doesn't survive the build.** Customisation here means SQL and hand-written HTML, and letting customers change the workflows themselves would need a commercial n8n licence.
+3. **One person can't support it.** When the WMS is down, the warehouse stops.
 
 **The work is still worth having**, just not as a WMS:
 

@@ -97,6 +97,7 @@ Tasks are handed out in walking order (`pick_sequence`), so task 1 comes first.
 | A3 | auto | Scan `BADGE-1001` | Menu, greeted as *Marijke Bakker* |
 | A4 | manual | Sign in as `BADGE-1003` (Sara, supervisor) | Works the same. **The role is stored but not enforced**: no supervisor-only screens exist |
 | A5 | auto | Press "Sign out" | "Signed out.", back to the sign-in screen, cookie cleared |
+| A6 | auto | Open the terminal with a malformed cookie from another app on the same host | Sign-in screen. **Was an HTTP 500**: one bad `%`-escape in any cookie broke the whole terminal |
 | A7 | auto | Type `BADGE-1001,BADGE-1002` as the badge | "Badge not recognised." **Signed in as Marijke**: n8n's Postgres node splits parameters on commas and drops the extras, so only `BADGE-1001` was looked up. Scanned values now travel base64-encoded |
 | A8 | auto | Replay the token from before sign-out (from browser history, or a second device on the same session) | "Session expired. Scan your badge again." The session row is gone. **Was still valid**: sign-out only cleared the cookie, so a copied token kept working |
 | A9 | auto | Sign in again with the same badge | A new token, not the old one |
@@ -284,7 +285,9 @@ Stock lookup → `4000000001007`: only `B-02-1`. Receive 25 of it, then look it 
 
 ### J4. Shift handover
 
-`BADGE-1001` gets as far as the quantity step and signs out. `BADGE-1002` signs in and gets his own session. Sign back in as `BADGE-1001` and Marijke's half-finished task is exactly where she left it.
+`BADGE-1001` starts a pick, gets as far as the quantity step and signs out. `BADGE-1002` signs in with a separate session and is given a different task. Sign back in as `BADGE-1001` and press "Picks waiting": the same task comes back, starting again at the shelf scan, because signing out ends the session but leaves the task assigned.
+
+A half-finished receipt is different. Everything already booked stays booked, but the order has to be scanned again.
 
 ### J5. A full day in one run
 
