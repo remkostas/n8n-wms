@@ -271,9 +271,9 @@
       "parameters": {
         "operation": "executeQuery",
         "options": {
-          "queryReplacement": "={{ $json.po_line_id }},{{ $json.qty }},{{ $('Load Session').first().json.user_id }}"
+          "queryReplacement": "={{ $json.po_line_id }},{{ $json.qty }},{{ $('Load Session').first().json.user_id }},{{ $('Read Request').first().json.token_param }}"
         },
-        "query": "SELECT * FROM wms.receive_line($1, $2, $3)"
+        "query": "SELECT * FROM wms.receive_line($1, $2, $3, $4)"
       },
       "position": [
         1220,
@@ -319,9 +319,9 @@
       "parameters": {
         "operation": "executeQuery",
         "options": {
-          "queryReplacement": "={{ $json.task_id }},{{ $json.qty }},{{ $('Load Session').first().json.user_id }}"
+          "queryReplacement": "={{ $json.task_id }},{{ $json.qty }},{{ $('Load Session').first().json.user_id }},{{ $('Read Request').first().json.token_param }}"
         },
-        "query": "SELECT * FROM wms.confirm_pick($1, $2, $3)"
+        "query": "SELECT * FROM wms.confirm_pick($1, $2, $3, $4)"
       },
       "position": [
         1220,

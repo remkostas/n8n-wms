@@ -86,7 +86,7 @@ test('receiving an article matches it to its open line', () => {
     scan: { entity_type: 'product', entity_id: '7', label: 'Wire ferrule 1.5mm' },
   });
   assert.equal(o.next_state, 'receiving_await_qty');
-  assert.deepEqual(ctxPatch(o), { po_line_id: 3, open_qty: 200 });
+  assert.deepEqual(ctxPatch(o), { po_line_id: 3, open_qty: 200, booked: null });
 });
 
 for (const bad of ['', '0', '-5', 'abc', '3.7']) {
@@ -104,6 +104,29 @@ test('over-receipt is refused', () => {
   assert.equal(o.op, 'none');
   assert.equal(o.msg, 'Only 200 still open on this line. Enter 200 or less.');
 });
+
+test('over-receipt is judged on what is open now, not when the article was scanned', () => {
+  const o = decide({ state: 'receiving_await_qty', context: { po_line_id: 3, open_qty: 200 },
+                     payload: { current_line: { open_qty: 40 } }, action: 'receive_qty', code: '50' });
+  assert.equal(o.msg, 'Only 40 still open on this line. Enter 40 or less.');
+});
+
+test('a line that closed in the meantime sends the operator back to the article', () => {
+  const o = decide({ state: 'receiving_await_qty', context: { po_line_id: 3, open_qty: 200 },
+                     payload: { lines: [], current_line: null }, action: 'receive_qty', code: '25' });
+  assert.equal(o.op, 'none');
+  assert.equal(o.next_state, 'receiving_await_item');
+  assert.equal(o.msg, 'That line is no longer open. Nothing was booked.');
+});
+
+for (const [status, msg] of [['closed', 'PO-1042 is already fully received.'], ['cancelled', 'PO-1042 is cancelled.']]) {
+  test(`a ${status} purchase order is not opened for receiving`, () => {
+    const o = decide({ state: 'receiving_await_po', action: 'receive_po', code: 'PO-1042',
+                       scan: { entity_type: 'purchase_order', entity_id: '1', label: 'PO-1042', status } });
+    assert.equal(o.next_state, 'receiving_await_po');
+    assert.equal(o.msg, msg);
+  });
+}
 
 test('a valid receipt goes to the database', () => {
   const o = decide({ state: 'receiving_await_qty', context: { po_line_id: 3, open_qty: 200 },
@@ -197,6 +220,14 @@ for (const [state, action, extra] of [
   });
 }
 
+test('a repeated quantity that was just booked says so instead of "nothing was changed"', () => {
+  const at = { state: 'idle', context: { booked: { action: 'pick_qty', qty: 20 } }, action: 'pick_qty' };
+  assert.equal(decide({ ...at, code: '20' }).msg, 'Already recorded: 20. It was sent twice and booked once.');
+  assert.equal(decide({ ...at, code: '20' }).op, 'none');
+  assert.equal(decide({ ...at, code: '15' }).msg, STALE);
+  assert.equal(decide({ ...at, action: 'receive_qty', code: '20' }).msg, STALE);
+});
+
 test('a shelf scan outside a pick is refused instead of saying "Go to undefined"', () => {
   const o = decide({ state: 'idle', payload: { open_picks: 2 }, action: 'pick_location', code: 'LOC-B-01-2',
                      scan: { entity_type: 'location', entity_id: 9, label: 'B-01-2' } });
@@ -241,11 +272,22 @@ test('no pick left to claim returns to the menu', () => {
 
 test('the last receipt on an order finishes it', () => {
   const o = next({ op: 'receive' }, {
-    received_qty: 30, ordered_qty: 30, product_name: 'Junction box IP65', po_complete: true,
+    received_qty: 30, ordered_qty: 30, product_name: 'Junction box IP65', po_complete: true, outcome: 'booked',
   });
-  assert.equal(o.next_state, 'idle');
+  assert.equal(o.next_state, '-');   // receive_line() already moved the session
   assert.match(o.msg, /Order complete\.$/);
 });
+
+for (const op of ['receive', 'confirm_pick']) {
+  test(`${op}: a submit the database refused leaves the session alone and claims no booking`, () => {
+    const dup = next({ op, qty: 25 }, { outcome: 'duplicate' });
+    assert.equal(dup.next_state, '-');
+    assert.equal(dup.msg, 'Already recorded: 25. It was sent twice and booked once.');
+    const stale = next({ op, qty: 25 }, { outcome: 'stale' });
+    assert.equal(stale.next_state, '-');
+    assert.equal(stale.msg, STALE);
+  });
+}
 
 // ------------------------------------------------------------ request readers
 

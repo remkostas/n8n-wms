@@ -33,14 +33,23 @@ if (op === 'none') {
   } }];
 }
 
+// receive_line() and confirm_pick() check the session and move it on in the same
+// transaction as the booking, so that a double submit books once. '-' tells
+// session_set_state there is nothing left to save: writing a state here could
+// overwrite wherever the operator is by now.
+if (result.outcome === 'duplicate') {
+  return done('-', {}, 'Already recorded: ' + decision.qty + '. It was sent twice and booked once.', 'info');
+}
+if (result.outcome === 'stale') {
+  return done('-', {},
+    'That screen was out of date, so nothing was changed. Carry on from here.', 'warn');
+}
+
 if (op === 'receive') {
   const complete = result.po_complete === true;
   const msg = 'Received ' + result.received_qty + ' of ' + result.ordered_qty
     + ' × ' + result.product_name + '. Put-away task created.';
-  // Clearing po_line_id matters: leaving it set would make the next quantity
-  // screen silently re-target the article that was just finished.
-  return done(complete ? 'idle' : 'receiving_await_item', { po_line_id: null },
-    complete ? msg + ' Order complete.' : msg, 'ok');
+  return done('-', {}, complete ? msg + ' Order complete.' : msg, 'ok');
 }
 
 if (op === 'claim_pick') {
@@ -50,7 +59,7 @@ if (op === 'claim_pick') {
   if (!result.task_id) {
     return done('idle', {}, 'No picks waiting.', 'info');
   }
-  return done('picking_await_location', { task_id: Number(result.task_id) },
+  return done('picking_await_location', { task_id: Number(result.task_id), booked: null },
     'Pick ' + result.qty + ' × ' + result.product_name
       + ' from ' + result.location_code + '.', 'info');
 }
@@ -65,7 +74,7 @@ if (op === 'confirm_pick') {
   if (result.order_complete === true) {
     msg += ' Order ' + result.order_number + ' fully picked.';
   }
-  return done('idle', { task_id: null }, msg, short ? 'warn' : 'ok');
+  return done('-', {}, msg, short ? 'warn' : 'ok');
 }
 
 return done('idle', {}, 'Unknown operation.', 'bad');

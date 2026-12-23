@@ -176,6 +176,25 @@ The picking counterpart of B10–B14. Both were found in a later audit: picking 
 | F4 | manual | Press the browser **back** button mid-flow | The server's state wins. The next scan is judged against where the session actually is |
 | F5 | auto | Send a step from the wrong screen: the quantity or the article while the shelf scan is pending, or a shelf scan after the task is done | "That screen was out of date, so nothing was changed." The session stays where it is. **Was judged by the action alone**: a quantity sent from the shelf screen committed the pick with neither shelf nor article scanned, and a late shelf scan said "Go to undefined." |
 
+## L. Double submits and closing an order
+
+| # | | Steps | Expected |
+|---|---|---|---|
+| L1 | auto | Send the same receipt quantity twice at once (double tap, or a scanner that sends Enter twice) | Booked once; one of the two answers says "Already recorded". **Could be booked twice**: both submits passed the session check before either had moved the session on |
+| L2 | auto | Receive the last open line of `PO-1042` | "Order complete." and the order is `closed`. **Stayed `receiving`** for good |
+| L3 | auto | Scan `PO-1042` again, closed or cancelled | "PO-1042 is already fully received." or "PO-1042 is cancelled." **Opened an empty list** |
+| L4 | auto | Send the same pick quantity twice at once | Picked once, same message as L1. **The second one was a bare HTTP 500** |
+
+## M. Picks that are left behind, and second barcodes
+
+| # | | Steps | Expected |
+|---|---|---|---|
+| M1 | auto | Give a shelf and an article a second barcode, then start a pick for them | The screen shows the oldest barcode. **Was an HTTP 500** on every screen with that article or shelf |
+| M2 | auto | Look at the menu while a colleague holds the only pick | "Picks waiting" shows 0. **Showed 1**, then said "No picks waiting." |
+| M3–4 | auto | Start a pick, then go back to the menu or sign out | The task is open again and a colleague can take it. **Stayed assigned**, so nobody else could finish the order |
+| M5 | auto | Start a pick, then load no screen for 30 minutes | Whoever presses "Picks waiting" next gets the task. The first operator comes back to the menu |
+| M6 | auto | Scan the second barcodes | Accepted, like the first |
+
 ## G. Data integrity
 
 Every one of these must hold at all times. Each must return **zero rows**.
@@ -285,9 +304,9 @@ Stock lookup → `4000000001007`: only `B-02-1`. Receive 25 of it, then look it 
 
 ### J4. Shift handover
 
-`BADGE-1001` starts a pick, gets as far as the quantity step and signs out. `BADGE-1002` signs in with a separate session and is given a different task. Sign back in as `BADGE-1001` and press "Picks waiting": the same task comes back, starting again at the shelf scan, because signing out ends the session but leaves the task assigned.
+`BADGE-1001` starts a pick, gets as far as the quantity step and signs out. That hands the task back. `BADGE-1002` signs in, presses "Picks waiting" and is given the same task, starting at the shelf scan.
 
-A half-finished receipt is different. Everything already booked stays booked, but the order has to be scanned again.
+A half-finished receipt works the same way: everything already booked stays booked, and the next operator scans the order again.
 
 ### J5. A full day in one run
 

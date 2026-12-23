@@ -66,6 +66,23 @@ CREATE OR REPLACE FUNCTION wms.session_set_state(p_token text, p_state text, p_c
     AS $$
 DECLARE v_sess wms.operator_sessions%ROWTYPE;
 BEGIN
+  -- '-' leaves the session alone. receive_line() and confirm_pick() move it
+  -- themselves, in the same transaction as the booking.
+  IF p_state = '-' THEN
+    RETURN;
+  END IF;
+
+  -- Leaving the picking screens, to the menu or by signing out, hands an
+  -- unfinished task back. It used to stay assigned, and nobody else could ever
+  -- finish that order.
+  IF p_state NOT LIKE 'picking\_%' THEN
+    UPDATE wms.pick_tasks t
+       SET status = 'open', assigned_user_id = NULL
+      FROM wms.operator_sessions s
+     WHERE s.token = p_token AND t.assigned_user_id = s.user_id
+       AND t.status = 'in_progress';
+  END IF;
+
   -- 'login' is the state of having no session (screen_data reports it for a
   -- missing or expired token), so storing it would be meaningless. Moving a
   -- session there deletes it instead: that is how signing out ends a session on
@@ -97,6 +114,17 @@ BEGIN
   RETURN NEXT;
 END $$;
 
+-- An operator who has not loaded a screen for 30 minutes no longer holds a pick
+-- task: a flat battery or a forgotten sign-out must not block the order.
+CREATE OR REPLACE FUNCTION wms.operator_is_active(p_user_id bigint) RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$
+  SELECT EXISTS (SELECT 1 FROM wms.operator_sessions s
+                  WHERE s.user_id = p_user_id
+                    AND s.created_at   > now() - INTERVAL '12 hours'
+                    AND s.last_seen_at > now() - INTERVAL '30 minutes')
+$$;
+
 -- ==========================================================================
 -- Reads -- one call per screen, one call per scan
 -- ==========================================================================
@@ -124,6 +152,17 @@ BEGIN
     state := 'login'; payload := '{}'::jsonb; RETURN NEXT; RETURN;
   END IF;
 
+  -- After a long break the task may have gone to somebody else. Back to the
+  -- menu, rather than letting two people walk to the same shelf.
+  IF v_sess.state LIKE 'picking\_%' AND NOT EXISTS (
+       SELECT 1 FROM wms.pick_tasks t
+        WHERE t.id = (v_sess.context->>'task_id')::bigint
+          AND t.assigned_user_id = v_sess.user_id AND t.status = 'in_progress') THEN
+    UPDATE wms.operator_sessions s
+       SET state = 'idle', context = s.context - 'task_id'
+     WHERE s.token = p_token RETURNING * INTO v_sess;
+  END IF;
+
   v_state := v_sess.state;
   v_ctx   := v_sess.context;
 
@@ -135,7 +174,12 @@ BEGIN
   IF v_state = 'idle' THEN
     SELECT jsonb_build_object(
       'open_receipts', (SELECT count(*) FROM wms.open_receipt_lines),
-      'open_picks',    (SELECT count(*) FROM wms.pick_tasks WHERE status IN ('open','in_progress')),
+      -- Only what claim_next_pick() would really hand to this operator.
+      'open_picks',    (SELECT count(*) FROM wms.pick_tasks t
+                         WHERE t.status = 'open'
+                            OR (t.status = 'in_progress'
+                                AND (t.assigned_user_id = v_sess.user_id
+                                     OR NOT wms.operator_is_active(t.assigned_user_id)))),
       'open_putaways', (SELECT count(*) FROM wms.putaway_tasks WHERE status = 'open')
     ) INTO payload;
 
@@ -150,12 +194,15 @@ BEGIN
         -- user types the SKU and gets "unknown barcode". A warehouse operator
         -- with a real scanner never notices; anyone evaluating the demo by hand
         -- is stopped dead. Same reason locations carry theirs below.
+        -- An article can have several barcodes (piece, carton, a new supplier
+        -- label). All of them scan; the screen shows the oldest.
         SELECT jsonb_agg(jsonb_build_object(
                  'po_line_id', r.po_line_id, 'line_number', r.line_number,
                  'product_id', r.product_id,
                  'sku', r.sku, 'product_name', r.product_name,
                  'barcode', (SELECT b.barcode FROM wms.barcode_mappings b
-                              WHERE b.entity_type = 'product' AND b.entity_id = r.product_id),
+                              WHERE b.entity_type = 'product' AND b.entity_id = r.product_id
+                              ORDER BY b.created_at, b.barcode LIMIT 1),
                  'ordered_qty', r.ordered_qty, 'received_qty', r.received_qty,
                  'open_qty', r.open_qty) ORDER BY r.line_number)
           FROM wms.open_receipt_lines r
@@ -164,7 +211,8 @@ BEGIN
         SELECT jsonb_build_object('po_line_id', r.po_line_id, 'sku', r.sku,
                  'product_name', r.product_name, 'open_qty', r.open_qty,
                  'barcode', (SELECT b.barcode FROM wms.barcode_mappings b
-                              WHERE b.entity_type = 'product' AND b.entity_id = r.product_id))
+                              WHERE b.entity_type = 'product' AND b.entity_id = r.product_id
+                              ORDER BY b.created_at, b.barcode LIMIT 1))
           FROM wms.open_receipt_lines r
          WHERE r.po_line_id = (v_ctx->>'po_line_id')::BIGINT)
     ) INTO payload
@@ -184,9 +232,11 @@ BEGIN
       -- article's SKU is "SKU-1009" but its label reads "4000000001009".
       -- Showing the code without the barcode is showing the wrong string.
       'location_barcode', (SELECT b.barcode FROM wms.barcode_mappings b
-                            WHERE b.entity_type = 'location' AND b.entity_id = t.location_id),
+                            WHERE b.entity_type = 'location' AND b.entity_id = t.location_id
+                            ORDER BY b.created_at, b.barcode LIMIT 1),
       'product_barcode',  (SELECT b.barcode FROM wms.barcode_mappings b
-                            WHERE b.entity_type = 'product' AND b.entity_id = t.product_id),
+                            WHERE b.entity_type = 'product' AND b.entity_id = t.product_id
+                            ORDER BY b.created_at, b.barcode LIMIT 1),
       'qty',           t.qty,
       'on_hand',       COALESCE((SELECT i.qty FROM wms.inventory i
                                   WHERE i.product_id = t.product_id
@@ -222,7 +272,9 @@ BEGIN
   RETURN NEXT;
 END $$;
 
-CREATE OR REPLACE FUNCTION wms.resolve_barcode(p_barcode text) RETURNS TABLE(entity_type text, entity_id bigint, label text, detail text)
+-- Dropped first because CREATE OR REPLACE cannot change the returned columns.
+DROP FUNCTION IF EXISTS wms.resolve_barcode(text);
+CREATE FUNCTION wms.resolve_barcode(p_barcode text) RETURNS TABLE(entity_type text, entity_id bigint, label text, detail text, status text)
     LANGUAGE plpgsql STABLE
     AS $$
 DECLARE m wms.barcode_mappings%ROWTYPE;
@@ -243,7 +295,7 @@ BEGIN
     WHEN 'user' THEN
       SELECT u.name, u.role INTO label, detail FROM wms.users u WHERE u.id = m.entity_id;
     WHEN 'purchase_order' THEN
-      SELECT po.order_number, po.vendor INTO label, detail
+      SELECT po.order_number, po.vendor, po.status INTO label, detail, status
         FROM wms.purchase_orders po WHERE po.id = m.entity_id;
     WHEN 'sales_order' THEN
       SELECT so.order_number, so.customer INTO label, detail
@@ -322,7 +374,18 @@ END $$;
 -- Inbound -- receiving and put-away
 -- ==========================================================================
 
-CREATE OR REPLACE FUNCTION wms.receive_line(p_po_line_id bigint, p_qty integer, p_user_id bigint) RETURNS TABLE(po_line_id bigint, product_name text, received_qty integer, ordered_qty integer, on_hand integer, putaway_task_id bigint, po_complete boolean)
+-- p_token makes a booking single-use. The terminal decides in one node and books
+-- in another, so two identical submits (a double tap, a scanner that sends Enter
+-- twice) can both be told "go ahead". With a token, the session row is locked and
+-- must still be on this quantity step, and it moves on in the same transaction:
+-- the second submit finds it gone and books nothing. Callers without a terminal
+-- session leave the token out.
+--
+-- outcome: 'booked', 'duplicate' (this exact quantity was just booked) or
+-- 'stale' (the session is somewhere else). Only 'booked' changes stock.
+DROP FUNCTION IF EXISTS wms.receive_line(bigint, integer, bigint);
+DROP FUNCTION IF EXISTS wms.receive_line(bigint, integer, bigint, text);
+CREATE FUNCTION wms.receive_line(p_po_line_id bigint, p_qty integer, p_user_id bigint, p_token text DEFAULT NULL::text) RETURNS TABLE(po_line_id bigint, product_name text, received_qty integer, ordered_qty integer, on_hand integer, putaway_task_id bigint, po_complete boolean, outcome text)
     LANGUAGE plpgsql
     AS $$
 DECLARE
@@ -331,10 +394,22 @@ DECLARE
   v_recv_loc  BIGINT;
   v_new_qty   INTEGER;
   v_task_id   BIGINT;
+  v_sess      wms.operator_sessions%ROWTYPE;
+  v_booked    JSONB := jsonb_build_object('action', 'receive_qty', 'qty', p_qty);
 BEGIN
   IF p_qty <= 0 THEN
     RAISE EXCEPTION 'quantity must be positive, got %', p_qty
       USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF p_token IS NOT NULL THEN
+    SELECT * INTO v_sess FROM wms.operator_sessions s WHERE s.token = p_token FOR UPDATE;
+    IF NOT FOUND OR v_sess.state <> 'receiving_await_qty'
+       OR (v_sess.context->>'po_line_id')::bigint IS DISTINCT FROM p_po_line_id THEN
+      outcome := CASE WHEN v_sess.context->'booked' = v_booked THEN 'duplicate' ELSE 'stale' END;
+      RETURN NEXT;
+      RETURN;
+    END IF;
   END IF;
 
   SELECT * INTO v_line FROM wms.purchase_order_lines l
@@ -356,7 +431,14 @@ BEGIN
       USING ERRCODE = 'check_violation';
   END IF;
 
-  SELECT * INTO v_po FROM wms.purchase_orders po WHERE po.id = v_line.purchase_order_id;
+  -- Locked, so that two operators booking the last two lines at once don't each
+  -- see the other's line as still open and leave the order unclosed.
+  SELECT * INTO v_po FROM wms.purchase_orders po
+   WHERE po.id = v_line.purchase_order_id FOR NO KEY UPDATE;
+  IF v_po.status NOT IN ('open', 'receiving') THEN
+    RAISE EXCEPTION 'purchase order % is %', v_po.order_number, v_po.status
+      USING ERRCODE = 'check_violation';
+  END IF;
 
   SELECT l.id INTO v_recv_loc FROM wms.locations l
    WHERE l.warehouse_id = v_po.warehouse_id AND l.kind = 'receiving' AND l.active
@@ -379,9 +461,6 @@ BEGIN
           wms.suggest_putaway_location(v_line.product_id, v_po.warehouse_id), p_qty)
   RETURNING id INTO v_task_id;
 
-  UPDATE wms.purchase_orders po SET status = 'receiving'
-   WHERE po.id = v_po.id AND po.status = 'open';
-
   po_line_id      := v_line.id;
   ordered_qty     := v_line.ordered_qty;
   on_hand         := v_new_qty;
@@ -392,6 +471,21 @@ BEGIN
   SELECT bool_and(l.received_qty >= l.ordered_qty) INTO po_complete
     FROM wms.purchase_order_lines l WHERE l.purchase_order_id = v_po.id;
 
+  UPDATE wms.purchase_orders po
+     SET status = CASE WHEN po_complete THEN 'closed' ELSE 'receiving' END
+   WHERE po.id = v_po.id;
+
+  IF p_token IS NOT NULL THEN
+    -- Dropping po_line_id matters: left in place, the next quantity screen would
+    -- silently re-target the article that was just finished.
+    UPDATE wms.operator_sessions s
+       SET state = CASE WHEN po_complete THEN 'idle' ELSE 'receiving_await_item' END,
+           context = (s.context - 'po_line_id') || jsonb_build_object('booked', v_booked),
+           last_seen_at = now()
+     WHERE s.token = p_token;
+  END IF;
+
+  outcome := 'booked';
   RETURN NEXT;
 END $$;
 
@@ -465,6 +559,10 @@ CREATE OR REPLACE FUNCTION wms.claim_next_pick(p_user_id bigint) RETURNS TABLE(t
     AS $$
 DECLARE v_task_id BIGINT;
 BEGIN
+  -- One claim at a time per operator, or a double tap on "Picks waiting" would
+  -- take two tasks.
+  PERFORM 1 FROM wms.users u WHERE u.id = p_user_id FOR NO KEY UPDATE;
+
   -- An operator who already has a task in progress gets that one back -- this
   -- is what makes "log back in after the battery died" resume correctly.
   SELECT t.id INTO v_task_id FROM wms.pick_tasks t
@@ -476,6 +574,7 @@ BEGIN
       FROM wms.pick_tasks t
       JOIN wms.locations l ON l.id = t.location_id
      WHERE t.status = 'open'
+        OR (t.status = 'in_progress' AND NOT wms.operator_is_active(t.assigned_user_id))
      ORDER BY l.pick_sequence NULLS LAST, t.id
      FOR UPDATE OF t SKIP LOCKED
      LIMIT 1;
@@ -501,7 +600,10 @@ BEGIN
   RETURN NEXT;
 END $$;
 
-CREATE OR REPLACE FUNCTION wms.confirm_pick(p_task_id bigint, p_qty integer, p_user_id bigint) RETURNS TABLE(task_id bigint, product_name text, picked_qty integer, requested_qty integer, remaining integer, on_hand integer, order_number text, order_complete boolean)
+-- p_token and outcome work as they do in receive_line().
+DROP FUNCTION IF EXISTS wms.confirm_pick(bigint, integer, bigint);
+DROP FUNCTION IF EXISTS wms.confirm_pick(bigint, integer, bigint, text);
+CREATE FUNCTION wms.confirm_pick(p_task_id bigint, p_qty integer, p_user_id bigint, p_token text DEFAULT NULL::text) RETURNS TABLE(task_id bigint, product_name text, picked_qty integer, requested_qty integer, remaining integer, on_hand integer, order_number text, order_complete boolean, outcome text)
     LANGUAGE plpgsql
     AS $$
 DECLARE
@@ -509,9 +611,21 @@ DECLARE
   v_line    wms.sales_order_lines%ROWTYPE;
   v_new_qty INTEGER;
   v_so_id   BIGINT;
+  v_sess    wms.operator_sessions%ROWTYPE;
+  v_booked  JSONB := jsonb_build_object('action', 'pick_qty', 'qty', p_qty);
 BEGIN
   IF p_qty < 0 THEN
     RAISE EXCEPTION 'quantity cannot be negative' USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF p_token IS NOT NULL THEN
+    SELECT * INTO v_sess FROM wms.operator_sessions s WHERE s.token = p_token FOR UPDATE;
+    IF NOT FOUND OR v_sess.state <> 'picking_await_qty'
+       OR (v_sess.context->>'task_id')::bigint IS DISTINCT FROM p_task_id THEN
+      outcome := CASE WHEN v_sess.context->'booked' = v_booked THEN 'duplicate' ELSE 'stale' END;
+      RETURN NEXT;
+      RETURN;
+    END IF;
   END IF;
 
   SELECT * INTO v_task FROM wms.pick_tasks t WHERE t.id = p_task_id FOR UPDATE;
@@ -550,6 +664,9 @@ BEGIN
    WHERE sol.id = v_task.sales_order_line_id
    RETURNING sol.sales_order_id INTO v_so_id;
 
+  -- Locked for the same reason as the purchase order in receive_line().
+  PERFORM 1 FROM wms.sales_orders so WHERE so.id = v_so_id FOR NO KEY UPDATE;
+
   SELECT bool_and(sol.picked_qty >= sol.ordered_qty) INTO order_complete
     FROM wms.sales_order_lines sol WHERE sol.sales_order_id = v_so_id;
 
@@ -568,5 +685,15 @@ BEGIN
 
   SELECT p.name INTO product_name FROM wms.products p WHERE p.id = v_task.product_id;
   SELECT so.order_number INTO order_number FROM wms.sales_orders so WHERE so.id = v_so_id;
+
+  IF p_token IS NOT NULL THEN
+    UPDATE wms.operator_sessions s
+       SET state = 'idle',
+           context = (s.context - 'task_id') || jsonb_build_object('booked', v_booked),
+           last_seen_at = now()
+     WHERE s.token = p_token;
+  END IF;
+
+  outcome := 'booked';
   RETURN NEXT;
 END $$;
