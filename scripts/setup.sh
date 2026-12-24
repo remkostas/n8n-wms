@@ -127,8 +127,15 @@ done
 
 # ---------------------------------------------------------------- smoke test
 
-if curl -sf "$TERMINAL_URL" | grep -q 'Sign in'; then
-  say "terminal is up: $TERMINAL_URL  (sign in with one of the demo operators)"
-else
-  die "workflows are active but $TERMINAL_URL did not render the sign-in screen"
-fi
+# Retried: right after activation the first request can come too early. Every
+# unexpected answer is printed, so a real fault doesn't look like a slow start.
+for _ in $(seq 1 10); do
+  answer="$(curl -sS -m 10 -w '\nHTTP %{http_code}' "$TERMINAL_URL" 2>&1)" || true
+  if grep -q 'HTTP 200$' <<<"$answer" && grep -q 'Sign in' <<<"$answer"; then
+    say "terminal is up: $TERMINAL_URL  (sign in with one of the demo operators)"
+    exit 0
+  fi
+  say "terminal not ready: $(tr '\n' ' ' <<<"$answer" | tail -c 200)"
+  sleep 2
+done
+die "workflows are active but $TERMINAL_URL did not render the sign-in screen"
