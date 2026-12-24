@@ -15,6 +15,9 @@
 -- Every function is schema-qualified and safe to (re)create with an empty
 -- search_path.
 
+-- Hides "does not exist, skipping" from the DROP ... IF EXISTS lines below.
+SET client_min_messages = warning;
+
 -- ==========================================================================
 -- Sessions -- the terminal state machine's storage
 -- ==========================================================================
