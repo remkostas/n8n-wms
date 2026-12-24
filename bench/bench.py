@@ -25,8 +25,7 @@ produced confident, wrong numbers (docs/BENCHMARK.md section 3):
     keep-alive timeout is 5 s, about one scan gap) is retried once, as any real
     client does, instead of being counted as a failure.
 
-`contention` adds bench rows to the database and resets it afterwards with
-scripts/reset-db.sh, so it is destructive like the acceptance test.
+`contention` resets the database with scripts/reset-db.sh before and after, so it is destructive like the acceptance test.
 
 Usage:
   bench/bench.py screen     [--levels 1,5,10] [-n 200]
@@ -213,6 +212,9 @@ def bench_contention(workers, per_worker):
     total = workers * per_worker
     print(f"contention: {workers} operators x {per_worker} scans, all receiving the same"
           f" article on the same PO line ({total} receipts)\n")
+    # Start from the seed: the totals below count every receipt of this article,
+    # including any booked before the run.
+    subprocess.run([os.path.join(ROOT, "scripts", "reset-db.sh")], check=True, stdout=subprocess.DEVNULL)
     # A bench PO with one huge line, and one badge per worker: sessions are per
     # badge, so sharing a badge would mean sharing a state machine.
     sql("""

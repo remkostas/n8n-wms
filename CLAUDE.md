@@ -11,6 +11,7 @@ Working notes for coding agents (and people) changing this repo. The README says
 ## Rules that aren't obvious from the code
 
 - **A mutation that reads a quantity and then writes one locks the row first** (`FOR UPDATE`). `adjust_stock()` didn't, and concurrent counts added up instead of agreeing.
+- **A booking checks and moves the session itself.** `receive_line()` and `confirm_pick()` take the session token, lock the session row, and refuse unless it is still on that quantity step. Checking in a Code node first is not enough: two identical submits both pass. `Next State` returns `'-'` after a booking, meaning the session is already saved.
 - **Invariants belong in SQL as well as in the Code node.** The terminal bound-checks quantities for a friendly message; `receive_line()` and `confirm_pick()` refuse the same thing on their own. Add both sides for any new check.
 - **n8n's Postgres node splits `queryReplacement` on commas and silently drops the extras.** Anything that can contain a comma goes in base64-encoded and is decoded in SQL: the context patch (`ctx_patch_b64`), and anything typed or scanned (`code_b64`, `badge_b64`). A raw `PO-1042,x` was looked up as `PO-1042`.
 - **Postgres nodes with `alwaysOutputData` emit `{}` for "no rows".** Test for the identifying field, not for an empty result.

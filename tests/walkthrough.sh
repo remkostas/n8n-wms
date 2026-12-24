@@ -54,11 +54,28 @@ scan() {
   PAGE="$(curl -sS "${jar[@]}" "$loc")"
 }
 
+# twice DEVICE ACTION CODE -- the same submit two times at once, as a double tap
+# or a scanner that sends Enter twice does. PAGE holds both status codes and
+# redirect targets.
+twice() {
+  local i
+  for i in 1 2; do
+    curl -sS -b "$TMP/$1" -o /dev/null -w '%{http_code} %{redirect_url}\n' -X POST "$TERMINAL_URL/scan" \
+      --data-urlencode "action=$2" --data-urlencode "code=$3" > "$TMP/twice.$i" &
+  done
+  wait
+  PAGE="$(cat "$TMP/twice.1" "$TMP/twice.2" | sed 's/%20/ /g')"
+}
+both_redirect() {
+  if [ "$(grep -c '^303 ' <<<"$PAGE")" = 2 ]; then ok "$1"; else fail "$1 (got: $PAGE)"; fi
+}
+
 # The page is HTML-escaped; compare against the escaped form of what the
 # operator reads.
 html() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e "s/'/\&#39;/g" -e 's/"/\&quot;/g'; }
 
-see()     { if grep -qF -- "$(html "$1")" <<<"$PAGE"; then ok "$2"; else fail "$2 (expected to see: $1)"; fi; }
+# A third argument "raw" matches the markup itself instead of the escaped text.
+see()     { local s; if [ "${3:-}" = raw ]; then s="$1"; else s="$(html "$1")"; fi; if grep -qF -- "$s" <<<"$PAGE"; then ok "$2"; else fail "$2 (expected to see: $1)"; fi; }
 not_see() { if grep -qF -- "$(html "$1")" <<<"$PAGE"; then fail "$2 (should not see: $1)"; else ok "$2"; fi; }
 # The SQL backstops, called directly: the terminal's own checks fire first, so
 # driving the UI alone would never prove the database refuses on its own.
@@ -259,6 +276,82 @@ see "Scan an article" "H2 next POST keeps the session via the form field"
 TOKEN=""
 scan nocookie start_receive
 see "Session expired. Scan your badge again." "H3 no cookie and no token means no session"
+
+# ---------------------------------------------------------------- double submit
+
+section "L. Double submits and closing an order"
+scan t start_receive
+scan t receive_po PO-1042
+scan t receive_item 4000000001004
+twice t receive_qty 20
+both_redirect "L1 a receipt sent twice at once answers both, no HTTP 500"
+see "Already recorded" "L1 ...and says that one of them was a repeat"
+db "SELECT received_qty FROM wms.purchase_order_lines WHERE id = 2" 20 "L1 ...but books it once"
+db "SELECT count(*) FROM wms.inventory_transactions WHERE product_id = 4 AND reason = 'receipt'" 1 "L1 ...with one ledger row"
+
+for line in 4000000001004:100 4000000001007:175 4000000001012:30; do
+  scan t receive_item "${line%:*}"
+  scan t receive_qty "${line#*:}"
+done
+see "Order complete." "L2 the last line completes the order"
+db "SELECT status FROM wms.purchase_orders WHERE id = 1" closed "L2 ...and closes it"
+scan t start_receive
+scan t receive_po PO-1042
+see "PO-1042 is already fully received." "L3 a closed order is not opened again"
+wms_psql -c "UPDATE wms.purchase_orders SET status = 'cancelled' WHERE id = 1" >/dev/null
+scan t receive_po PO-1042
+see "PO-1042 is cancelled." "L3 nor is a cancelled one"
+wms_psql -c "UPDATE wms.purchase_orders SET status = 'closed' WHERE id = 1" >/dev/null
+scan t cancel
+
+section "M. Picks that are left behind, and second barcodes"
+# One more order, for an article and a shelf that both have a second label.
+wms_psql >/dev/null <<'SQL'
+WITH so AS (INSERT INTO wms.sales_orders (order_number, customer, warehouse_id)
+                 VALUES ('SO-TEST', 'Test', 1) RETURNING id),
+     sol AS (INSERT INTO wms.sales_order_lines (sales_order_id, line_number, product_id, ordered_qty)
+                  SELECT id, 1, 8, 10 FROM so RETURNING id)
+INSERT INTO wms.pick_tasks (sales_order_line_id, product_id, location_id, qty)
+     SELECT id, 8, 11, 10 FROM sol;
+INSERT INTO wms.barcode_mappings (barcode, entity_type, entity_id)
+     VALUES ('CARTON-1008', 'product', 8), ('SHELF-B-02-2', 'location', 11);
+SQL
+left="SELECT status || COALESCE(assigned_user_id, 0) FROM wms.pick_tasks WHERE product_id = 8"
+
+scan m login BADGE-1001
+scan t start_pick
+see "Pick 10 × Terminal block 6-way from B-02-2." "M1 Tom starts the pick"
+see "LOC-B-02-2" "M1 a shelf with two barcodes still renders, showing the first"
+open_terminal m
+see "<span class='n'>0</span><span class='l'>Picks waiting</span>" "M2 a task in Tom's hands is not counted for Marijke" raw
+scan m start_pick
+see "No picks waiting." "M2 ...nor given to her"
+
+scan t cancel
+db "$left" open0 "M3 going back to the menu hands the task back"
+scan m start_pick
+see "Pick 10 × Terminal block 6-way" "M3 ...and Marijke can take it"
+scan m logout
+db "$left" open0 "M4 so does signing out"
+
+scan m login BADGE-1001
+scan m start_pick
+wms_psql -c "UPDATE wms.operator_sessions SET last_seen_at = now() - INTERVAL '31 minutes' WHERE user_id = 1" >/dev/null
+scan t start_pick
+see "Pick 10 × Terminal block 6-way" "M5 a task whose operator is gone for 30 minutes goes to somebody else"
+db "$left" in_progress2 "M5 ...who now holds it"
+open_terminal m
+see "Lines to receive" "M5 ...and the first operator comes back to the menu"
+
+scan t pick_location SHELF-B-02-2
+see "Scan the article" "M6 the second shelf barcode is accepted"
+scan t pick_item CARTON-1008
+see "Quantity picked" "M6 so is the second article barcode"
+twice t pick_qty 10
+both_redirect "L4 a pick sent twice at once answers both, no HTTP 500"
+see "Already recorded" "L4 ...and says that one of them was a repeat"
+db "SELECT qty FROM wms.inventory WHERE product_id = 8 AND location_id = 11" 50 "L4 ...but takes the stock once"
+db "SELECT status FROM wms.sales_orders WHERE order_number = 'SO-TEST'" picked "L4 the order is picked"
 
 # ---------------------------------------------------------------- counting
 

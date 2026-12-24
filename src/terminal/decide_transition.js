@@ -14,7 +14,7 @@
 //
 // Input:
 //   session  { state, user_id, context, payload }   from wms.screen_data
-//   scan     { entity_type, entity_id, label, detail }  from wms.resolve_barcode (may be empty)
+//   scan     { entity_type, entity_id, label, detail, status }  from wms.resolve_barcode (may be empty)
 //   body     { action, code }                       the submitted form
 // Output:
 //   { op, next_state, ctx_patch, msg, kind, ...params }
@@ -83,10 +83,8 @@ if (action === 'logout') {
   // session_set_state delete the row. It used to be left to expire, so that an
   // operator signing out on a shared handheld found their task again on their
   // own -- but that also kept the token working for anyone with a copy, and on
-  // the sandboxed link the token sits in browser history. A half-finished pick
-  // still comes back: the task stays assigned to the operator and
-  // claim_next_pick returns it at the next "Picks waiting". Only the screen
-  // position is lost, e.g. which purchase order was being received.
+  // the sandboxed link the token sits in browser history. session_set_state also
+  // hands an unfinished pick back, so that somebody else can take it.
   const o = out('none', 'login', null, 'Signed out.', 'info');
   o[0].json.clear_cookie = true;
   return o;
@@ -127,6 +125,14 @@ for (const s in SCREEN_ACTIONS) {
   if (SCREEN_ACTIONS[s].indexOf(action) !== -1) { knownAction = true; break; }
 }
 if (knownAction && (SCREEN_ACTIONS[state] || []).indexOf(action) === -1) {
+  // The second half of a double submit, arriving after the first was booked.
+  // "Nothing was changed" would be true of this request, but an operator would
+  // read it as "not booked" and enter the quantity again.
+  const booked = ctx.booked || {};
+  if (booked.action === action && code !== '' && booked.qty === Number(code)) {
+    return out('none', state, null,
+      'Already recorded: ' + booked.qty + '. It was sent twice and booked once.', 'info');
+  }
   return out('none', state, null,
     'That screen was out of date, so nothing was changed. Carry on from here.', 'warn');
 }
@@ -140,6 +146,12 @@ if (action === 'start_pick')    return out('claim_pick', null, null, null, null)
 if (action === 'receive_po') {
   if (!scan) return out('none', state, null, 'Unknown barcode: ' + code, 'bad');
   if (scan.entity_type !== 'purchase_order') return wrongThing('purchase order');
+  if (scan.status === 'closed') {
+    return out('none', state, null, scan.label + ' is already fully received.', 'warn');
+  }
+  if (scan.status === 'cancelled') {
+    return out('none', state, null, scan.label + ' is cancelled.', 'warn');
+  }
   return out('none', 'receiving_await_item',
     { po_id: Number(scan.entity_id), po_number: scan.label },
     'Receiving ' + scan.label, 'ok');
@@ -162,9 +174,11 @@ if (action === 'receive_item') {
       scan.label + ' is not on this order, or is already fully received.', 'warn');
   }
   // open_qty rides along in the context so the quantity step can bound-check
-  // the entry without another round trip.
+  // the entry without another round trip. `booked` belongs to the previous
+  // quantity, so it ends here.
   return out('none', 'receiving_await_qty',
-    { po_line_id: Number(match.po_line_id), open_qty: Number(match.open_qty) }, null, null);
+    { po_line_id: Number(match.po_line_id), open_qty: Number(match.open_qty), booked: null },
+    null, null);
 }
 
 if (action === 'receive_qty') {
@@ -180,12 +194,20 @@ if (action === 'receive_qty') {
   if (!ctx.po_line_id) {
     return out('none', 'receiving_await_item', null, 'Scan the article again.', 'warn');
   }
+  // null, not undefined: screen_data looked for the line and it is no longer
+  // open, because a colleague finished it or the order was cancelled.
+  if (payload.current_line === null) {
+    return out('none', 'receiving_await_item', { po_line_id: null },
+      'That line is no longer open. Nothing was booked.', 'warn');
+  }
   // Over-receipt guard. Without it a typo ("999" for "99") silently books
   // twenty times the ordered quantity into stock and the purchase order shows
   // received > ordered forever. Real sites do sometimes accept over-delivery,
   // so this is the place a tolerance would be configured -- but silently
   // accepting any number is not a policy, it is a missing check.
-  const open = Number(ctx.open_qty);
+  // The live figure, not the one from when the article was scanned: a colleague
+  // may have received part of the line since.
+  const open = Number((payload.current_line || ctx).open_qty);
   if (isFinite(open) && open > 0 && qty > open) {
     return out('none', state, null,
       'Only ' + open + ' still open on this line. Enter ' + open + ' or less.', 'warn');
